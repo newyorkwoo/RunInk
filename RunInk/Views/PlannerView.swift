@@ -13,15 +13,17 @@ struct PlannerView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
-                map
-                VStack(spacing: 10) {
-                    if !vm.candidates.isEmpty && !vm.isDrawing { candidatePanel }
-                    controlPanel
+            // 面板放在地圖的底部安全區域：地圖照樣畫在面板後面，
+            // 但縮放到路線時只會用面板上方看得到的範圍，路線不會被面板蓋住
+            map
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 10) {
+                        if !vm.candidates.isEmpty && !vm.isDrawing { candidatePanel }
+                        controlPanel
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-            }
             .navigationTitle("跑字 RunInk")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
