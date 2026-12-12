@@ -38,7 +38,8 @@ struct OverpassClient {
         var errorDescription: String? {
             switch self {
             case .http(let code):
-                return code == 429 || code == 504
+                // 429 = 請求太多；502／503／504 = 伺服器暫時無法處理，通常稍後重試就好
+                return [429, 502, 503, 504].contains(code)
                     ? "地圖資料伺服器忙碌中，請稍後再試。"
                     : "下載道路資料失敗（HTTP \(code)）。"
             }
