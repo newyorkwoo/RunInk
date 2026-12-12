@@ -108,7 +108,10 @@ enum RoadFilter {
     static func penalty(for tags: [String: String]) -> Double? {
         guard let hw = tags["highway"], !excludedHighways.contains(hw) else { return nil }
         let foot = tags["foot"] ?? ""
-        if foot == "no" || foot == "private" { return nil }
+        // use_sidepath = 旁邊有人行道／自行車道，車道本身不該跑
+        if foot == "no" || foot == "private" || foot == "use_sidepath" { return nil }
+        // 快速道路（台灣的快速公路多半是 trunk + motorroad=yes），行人禁止進入
+        if tags["motorroad"] == "yes" { return nil }
         if let access = tags["access"], closedAccess.contains(access), !openFoot.contains(foot) { return nil }
         if let service = tags["service"], ["driveway", "parking_aisle", "private"].contains(service) { return nil }
         if tags["indoor"] == "yes" { return nil }

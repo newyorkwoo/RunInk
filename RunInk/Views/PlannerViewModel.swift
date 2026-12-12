@@ -41,6 +41,8 @@ final class PlannerViewModel {
     @ObservationIgnored private var graph: RoadGraph?
     @ObservationIgnored private var planner: ShapePlanner?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// 每次規劃（或取消）加 1；舊任務看到編號不同就不再更新畫面
+    @ObservationIgnored private var runID = 0
     @ObservationIgnored private let client = OverpassClient()
 
     /// 一次規劃的區域上限（公尺），太大下載和計算都會很久
@@ -115,53 +117,64 @@ final class PlannerViewModel {
 
     func cancel() {
         task?.cancel()
+        runID += 1   // 讓還沒結束的舊任務不能再改畫面狀態
         phase = .idle
     }
 
     private func run(box: OverpassClient.BoundingBox,
                      _ work: @escaping (ShapePlanner, @escaping (Double) -> Void) throws -> [PlannedRoute]) {
         task?.cancel()
+        runID += 1
+        let id = runID
         candidates = []
         selectedIndex = 0
+        // 進度回報：只更新「目前這一次」規劃的進度
+        let report: (Double) -> Void = { [weak self] p in
+            Task { @MainActor in self?.reportProgress(p, runID: id) }
+        }
         task = Task {
             do {
-                let planner = try await loadPlanner(for: box)
+                let planner = try await loadPlanner(for: box, runID: id)
+                guard id == runID else { return }
                 phase = .planning(0)
                 // 計算量大，放到背景執行緒；取消時一併取消
-                let inner = Task.detached(priority: .userInitiated) { [weak self] in
-                    try work(planner) { p in
-                        Task { @MainActor in
-                            if case .planning? = self?.phase { self?.phase = .planning(p) }
-                        }
-                    }
+                let inner = Task.detached(priority: .userInitiated) {
+                    try work(planner, report)
                 }
                 let routes = try await withTaskCancellationHandler {
                     try await inner.value
                 } onCancel: {
                     inner.cancel()
                 }
+                guard id == runID else { return }
                 candidates = routes
                 phase = .idle
                 if let first = routes.first { focus(on: first) }
-            } catch is CancellationError {
-                phase = .idle
             } catch {
+                // 被取消或已被新的規劃取代：不顯示錯誤（下載中取消會丟 URLError.cancelled）
+                guard id == runID, !Task.isCancelled, !(error is CancellationError) else { return }
                 phase = .failed(error.localizedDescription)
             }
         }
     }
 
-    private func loadPlanner(for box: OverpassClient.BoundingBox) async throws -> ShapePlanner {
+    private func reportProgress(_ p: Double, runID id: Int) {
+        guard id == runID, case .planning = phase else { return }
+        phase = .planning(p)
+    }
+
+    private func loadPlanner(for box: OverpassClient.BoundingBox, runID id: Int) async throws -> ShapePlanner {
         if let g = graph, let p = planner,
            g.contains(CLLocationCoordinate2D(latitude: box.south, longitude: box.west)),
            g.contains(CLLocationCoordinate2D(latitude: box.north, longitude: box.east)) {
             return p
         }
-        phase = .loadingRoads
+        if id == runID { phase = .loadingRoads }
         // 多抓一圈，讓字靠邊時也有路可貼
         let g = try await client.fetchRoads(in: box.expanded(byMeters: 500))
         guard g.nodeCount > 0 else { throw PlannerError.noRoads }
         let p = await Task.detached { ShapePlanner(graph: g) }.value
+        try Task.checkCancellation()
         graph = g
         planner = p
         return p

@@ -12,6 +12,7 @@ struct RunView: View {
     @State private var autoPause = true
     @State private var autoPaused = false
     @State private var confirmFinish = false
+    @State private var showPermissionAlert = false
     @State private var camera: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
 
     init(route: PlannedRoute) {
@@ -48,13 +49,16 @@ struct RunView: View {
                 Button("結束並保留記錄") { tracker.finish() }
                 Button("放棄記錄並離開", role: .destructive) { tracker.finish(); dismiss() }
             }
-            .alert("需要定位權限", isPresented: .constant(tracker.authorizationDenied)) {
+            .alert("需要定位權限", isPresented: $showPermissionAlert) {
                 Button("好") {}
             } message: {
                 Text("請到「設定 > 隱私權 > 定位服務」允許這個 App 使用定位，才能記錄跑步軌跡。")
             }
         }
         .onAppear { tracker.prepare() }
+        .onChange(of: tracker.authorizationDenied, initial: true) { _, denied in
+            showPermissionAlert = denied
+        }
         .onChange(of: tracker.lastLocation) { _, loc in
             if let loc { handle(loc) }
         }
