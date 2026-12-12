@@ -65,7 +65,9 @@ struct RunView: View {
     }
 
     private func handle(_ loc: CLLocation) {
-        guard let s = follower.update(with: loc) else { return }
+        // 按「開始」前（走去起點的路上）和結束後都不更新進度，以免進度先往前跑
+        guard tracker.state == .running || tracker.state == .paused,
+              let s = follower.update(with: loc) else { return }
         status = s
         guard autoPause, tracker.state == .running || (tracker.state == .paused && autoPaused) else { return }
         if case .transit(pausable: true) = follower.legs[s.legIndex].kind {

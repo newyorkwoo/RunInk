@@ -64,6 +64,11 @@ struct OverpassClient {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw ClientError.http(http.statusCode) }
+        return try Self.parse(data, box: box)
+    }
+
+    /// 把 Overpass 的 JSON 回應轉成路網（套用 RoadFilter，裁掉範圍外太遠的路段）。
+    static func parse(_ data: Data, box: BoundingBox) throws -> RoadGraph {
         let decoded = try JSONDecoder().decode(Response.self, from: data)
 
         var nodes: [Int64: CLLocationCoordinate2D] = [:]
