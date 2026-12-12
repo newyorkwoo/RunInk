@@ -22,18 +22,19 @@ struct RunView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
-                Map(position: $camera) {
-                    RouteMapContent(route: route, opacity: 0.45)
-                    ForEach(Array(tracker.segments.enumerated()), id: \.offset) { _, seg in
-                        MapPolyline(coordinates: seg.map(\.coordinate)).stroke(.orange, lineWidth: 6)
-                    }
-                    UserAnnotation()
+            // 面板放在地圖的底部安全區域：跟隨目前位置時，位置會置中在面板上方看得到的範圍
+            Map(position: $camera) {
+                RouteMapContent(route: route, opacity: 0.45)
+                ForEach(Array(tracker.segments.enumerated()), id: \.offset) { _, seg in
+                    MapPolyline(coordinates: seg.map(\.coordinate)).stroke(.orange, lineWidth: 6)
                 }
-                .mapControls {
-                    MapUserLocationButton()
-                    MapCompass()
-                }
+                UserAnnotation()
+            }
+            .mapControls {
+                MapUserLocationButton()
+                MapCompass()
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 panel.padding()
             }
             .navigationTitle(route.title)
