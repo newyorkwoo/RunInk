@@ -135,6 +135,14 @@ final class FollowerAndDataTests: XCTestCase {
         XCTAssertEqual(g.name(of: try XCTUnwrap(g.edge(from: 0, to: 1))), "中正路")
     }
 
+    func testTemporaryServerErrorsShowBusyMessage() {
+        let busy = "地圖資料伺服器忙碌中，請稍後再試。"
+        for code in [429, 502, 503, 504] {
+            XCTAssertEqual(OverpassClient.ClientError.http(code).errorDescription, busy, "HTTP \(code)")
+        }
+        XCTAssertEqual(OverpassClient.ClientError.http(400).errorDescription, "下載道路資料失敗（HTTP 400）。")
+    }
+
     func testGraphClipsRoadsFarOutsideBounds() {
         // 一條從 -5 km 延伸到 +5 km 的路，但資料範圍只有中間 ±200 m
         let xs: [Double] = [-5_000, -3_000, -100, 0, 100, 3_000, 5_000]
