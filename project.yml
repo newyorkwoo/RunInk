@@ -1,0 +1,49 @@
+# 用 XcodeGen 產生 Xcode 專案：brew install xcodegen && xcodegen generate
+name: RunInk
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: zh-Hant
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  RunInk:
+    type: application
+    platform: iOS
+    sources: [RunInk]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.runink   # 改成你自己的 Bundle ID
+        TARGETED_DEVICE_FAMILY: "1"
+        # DEVELOPMENT_TEAM: XXXXXXXXXX                          # 填入你的 Apple 開發者 Team ID
+    info:
+      path: RunInk/Info.plist
+      properties:
+        CFBundleDisplayName: 跑字
+        CFBundleDevelopmentRegion: zh-Hant
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [location]
+        NSLocationWhenInUseUsageDescription: 用來在地圖上顯示你的位置，並記錄跑步軌跡。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 螢幕關閉時也要繼續記錄跑步軌跡，才能完整畫出圖形。
+  RunInkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [RunInkTests]
+    dependencies:
+      - target: RunInk
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  RunInk:
+    build:
+      targets:
+        RunInk: all
+        RunInkTests: [test]
+    test:
+      targets: [RunInkTests]

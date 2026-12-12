@@ -1,0 +1,8 @@
+# Xcode（專案檔由 XcodeGen 產生）
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.DS_Store
+RunInk/Info.plist
