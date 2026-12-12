@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import CoreLocation
 import CoreTransferable
 import UniformTypeIdentifiers
 
@@ -7,7 +8,8 @@ struct PlannerView: View {
     @State private var vm = PlannerViewModel()
     @State private var showDetail = false
     @State private var runRoute: PlannedRoute?
-    @State private var locationPrompt = RunTracker()
+    /// 只用來請求定位權限；地圖上的目前位置由 MapKit 自己處理，不必一直開著 GPS
+    @State private var locationPermission = CLLocationManager()
 
     var body: some View {
         NavigationStack {
@@ -34,7 +36,7 @@ struct PlannerView: View {
                 if let r = vm.selected { RouteDetailView(route: r) }
             }
             .fullScreenCover(item: $runRoute) { RunView(route: $0) }
-            .onAppear { locationPrompt.prepare() }
+            .onAppear { locationPermission.requestWhenInUseAuthorization() }
         }
     }
 

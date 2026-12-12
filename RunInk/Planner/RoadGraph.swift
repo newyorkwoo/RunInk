@@ -29,15 +29,26 @@ final class RoadGraph {
     var nodeCount: Int { points.count }
     var edgeCount: Int { adjacency.reduce(0) { $0 + $1.count } / 2 }
 
+    /// - Parameter clipMargin: 只保留和「資料範圍外擴這麼多公尺」有重疊的路段。
+    ///   Overpass 會回傳整條道路（可能延伸到範圍外好幾公里），不裁掉的話距離場會大很多。
     init(projection: LocalProjection,
          nodes: [Int64: CLLocationCoordinate2D],
          ways: [RawWay],
-         bounds: (south: Double, west: Double, north: Double, east: Double)) {
+         bounds: (south: Double, west: Double, north: Double, east: Double),
+         clipMargin: Double = 300) {
         self.projection = projection
         south = bounds.south
         west = bounds.west
         north = bounds.north
         east = bounds.east
+
+        let clipLo = projection.xy(CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)) - XY(clipMargin, clipMargin)
+        let clipHi = projection.xy(CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)) + XY(clipMargin, clipMargin)
+        /// 路段的外框和裁切範圍有重疊就保留（路段兩端都在外面、但從範圍中間穿過的長路段也會留下）
+        func keepSegment(_ a: XY, _ b: XY) -> Bool {
+            let lo = simd_min(a, b), hi = simd_max(a, b)
+            return hi.x >= clipLo.x && lo.x <= clipHi.x && hi.y >= clipLo.y && lo.y <= clipHi.y
+        }
 
         var index: [Int64: Int] = [:]
         var pts: [XY] = []
@@ -45,12 +56,11 @@ final class RoadGraph {
         var nameIndex: [String: Int] = ["": 0]
         var nameList: [String] = [""]
 
-        func nodeIndex(_ id: Int64) -> Int? {
+        func nodeIndex(_ id: Int64, _ p: XY) -> Int {
             if let i = index[id] { return i }
-            guard let c = nodes[id] else { return nil }
             let i = pts.count
             index[id] = i
-            pts.append(projection.xy(c))
+            pts.append(p)
             adj.append([])
             return i
         }
@@ -62,15 +72,18 @@ final class RoadGraph {
                 nameIndex[way.name] = nameID
                 nameList.append(way.name)
             }
-            var prev: Int? = nil
+            var prev: (id: Int64, p: XY)? = nil
             for id in way.nodeIDs {
-                guard let cur = nodeIndex(id) else { prev = nil; continue }
-                if let p = prev, p != cur, !adj[p].contains(where: { $0.to == cur }) {
-                    let len = simd_distance(pts[p], pts[cur])
-                    adj[p].append(RoadEdge(to: cur, length: len, penalty: way.penalty, nameID: nameID))
-                    adj[cur].append(RoadEdge(to: p, length: len, penalty: way.penalty, nameID: nameID))
+                guard let c = nodes[id] else { prev = nil; continue }
+                let cur = (id: id, p: projection.xy(c))
+                defer { prev = cur }
+                guard let pv = prev, pv.id != cur.id, keepSegment(pv.p, cur.p) else { continue }
+                let a = nodeIndex(pv.id, pv.p), b = nodeIndex(cur.id, cur.p)
+                if !adj[a].contains(where: { $0.to == b }) {
+                    let len = simd_distance(pts[a], pts[b])
+                    adj[a].append(RoadEdge(to: b, length: len, penalty: way.penalty, nameID: nameID))
+                    adj[b].append(RoadEdge(to: a, length: len, penalty: way.penalty, nameID: nameID))
                 }
-                prev = cur
             }
         }
 

@@ -102,10 +102,22 @@ struct RouteFollower {
     }
 
     private struct Point {
-        let coord: CLLocationCoordinate2D
+        let location: CLLocation
         let leg: Int
         let distFromLegStart: Double
+        /// 從整條路線起點算起的距離
+        let distFromStart: Double
     }
+
+    /// 路線每隔多少公尺取一點。道路資料在長直路上可能好幾百公尺才一個點，不補點的話會誤判偏離路線。
+    static let spacing = 10.0
+    /// 往前最多找多遠
+    static let lookAhead = 1_500.0
+    /// 每往前 1 公尺，要再「近」多少公尺才會被選上。
+    /// 避免 GPS 飄移時跳到後面剛好經過附近的段落（例如平行的另一筆、交叉的筆畫）。
+    static let aheadPenalty = 0.15
+    /// 離路線多近才算「在路線上」並更新進度
+    static let onRouteDistance = 40.0
 
     let legs: [PlannedRoute.Leg]
     private var points: [Point] = []
@@ -114,32 +126,54 @@ struct RouteFollower {
 
     init(route: PlannedRoute) {
         legs = route.legs
+        var total = 0.0
         for (i, leg) in legs.enumerated() {
             var d = 0.0
-            var prev: CLLocation?
+            var prev: CLLocationCoordinate2D?
             for c in leg.coordinates {
-                let l = CLLocation(latitude: c.latitude, longitude: c.longitude)
-                if let p = prev { d += l.distance(from: p) }
-                points.append(Point(coord: c, leg: i, distFromLegStart: d))
-                prev = l
+                if let p = prev {
+                    let segment = CLLocation(latitude: p.latitude, longitude: p.longitude)
+                        .distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude))
+                    let k = max(1, Int((segment / Self.spacing).rounded(.up)))
+                    for j in 1...k {
+                        let t = Double(j) / Double(k)
+                        let q = CLLocation(latitude: p.latitude + (c.latitude - p.latitude) * t,
+                                           longitude: p.longitude + (c.longitude - p.longitude) * t)
+                        points.append(Point(location: q, leg: i,
+                                            distFromLegStart: d + segment * t,
+                                            distFromStart: total + d + segment * t))
+                    }
+                    d += segment
+                } else {
+                    points.append(Point(location: CLLocation(latitude: c.latitude, longitude: c.longitude),
+                                        leg: i, distFromLegStart: 0, distFromStart: total))
+                }
+                prev = c
             }
             legLengths.append(d)
+            total += d
         }
     }
 
-    /// 只往前找（避免在重疊路段時跳回前面的字）。
+    /// 只往前找，而且越往後的點要近很多才會被選上。
     mutating func update(with location: CLLocation) -> Status? {
         guard !points.isEmpty else { return nil }
-        let window = min(points.count, progressIndex + 150)
+        let base = points[progressIndex].distFromStart
         var best = progressIndex
+        var bestScore = Double.infinity
         var bestD = Double.infinity
-        for i in progressIndex..<window {
-            let c = points[i].coord
-            let d = location.distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude))
-            if d < bestD - 0.5 { bestD = d; best = i }
+        var nearest = Double.infinity
+        var i = progressIndex
+        // 至少看下一個點，避免某段特別長時卡住
+        while i < points.count && (i <= progressIndex + 1 || points[i].distFromStart - base <= Self.lookAhead) {
+            let d = location.distance(from: points[i].location)
+            let score = d + Self.aheadPenalty * (points[i].distFromStart - base)
+            if score < bestScore { bestScore = score; best = i; bestD = d }
+            nearest = min(nearest, d)
+            i += 1
         }
-        if bestD < 40 { progressIndex = best }
+        if bestD < Self.onRouteDistance { progressIndex = best }
         let p = points[progressIndex]
-        return Status(legIndex: p.leg, remainingInLeg: legLengths[p.leg] - p.distFromLegStart, offRoute: bestD)
+        return Status(legIndex: p.leg, remainingInLeg: legLengths[p.leg] - p.distFromLegStart, offRoute: nearest)
     }
 }

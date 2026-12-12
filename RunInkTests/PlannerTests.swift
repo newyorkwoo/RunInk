@@ -87,6 +87,8 @@ final class PlannerTests: XCTestCase {
         XCTAssertNotNil(RoadFilter.penalty(for: ["highway": "track", "access": "private", "foot": "yes"]))
         XCTAssertNotNil(RoadFilter.penalty(for: ["highway": "residential", "oneway": "yes"]), "單行道可以跑")
         XCTAssertEqual(RoadFilter.penalty(for: ["highway": "trunk"]), 3.0)
+        XCTAssertNil(RoadFilter.penalty(for: ["highway": "trunk", "motorroad": "yes"]), "快速公路不能跑")
+        XCTAssertNil(RoadFilter.penalty(for: ["highway": "primary", "foot": "use_sidepath"]))
     }
 
     func testFontCoverage() {
