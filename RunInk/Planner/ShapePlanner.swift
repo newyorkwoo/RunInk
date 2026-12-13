@@ -2,267 +2,32 @@ import Foundation
 import CoreLocation
 import simd
 
-enum PlannerError: LocalizedError {
-    case unsupportedCharacter(Character)
-    case emptyText
+enum PlannerError: LocalizedError, Equatable {
     case noRoads
     case noRoute
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedCharacter(let c): return "目前不支援「\(c)」。可用字元：\(StrokeFont.supportedCharacters)。其他圖形請用手繪模式。"
-        case .emptyText: return "請輸入要跑出來的文字。"
         case .noRoads: return "這個區域找不到可以跑步的道路。"
-        case .noRoute: return "找不到適合的路線，試試換個區域、把地圖拉大一點，或改變字的大小。"
+        case .noRoute: return "找不到適合的路線，試試把圖形畫在道路比較多的地方，或畫大一點。"
         }
     }
 }
 
-enum ShapeSize: String, CaseIterable, Identifiable {
-    case small, medium, large
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .small: return "小"
-        case .medium: return "中"
-        case .large: return "大"
-        }
-    }
-    /// 搜尋的字高（公尺）
-    var heights: [Double] {
-        switch self {
-        case .small: return [250, 320, 400]
-        case .medium: return [400, 500, 620]
-        case .large: return [650, 800, 950]
-        }
-    }
-}
-
-struct PlannerOptions {
-    var size: ShapeSize = .medium
-    /// 允許整組字旋轉去配合道路方向（多數地方道路不是正南北向，建議開啟）
-    var allowRotation = true
-    var letterSpacing = 0.35
-    var candidateCount = 3
-}
-
-/// 規劃核心：
-/// 1. 文字 → 單筆畫字形
-/// 2. 在區域內搜尋位置／大小／角度，讓字形最貼近道路（以「最差那個字」評分，避免某個字很亂）
-/// 3. 每個字再各自微調位置與寬高，去配合當地道路的間距
-/// 4. 轉角對齊路口，用「偏離字形越遠越貴」的成本找路
-/// 5. 刪掉不必要的折返；判斷移動段是否與字重疊（不用暫停）
+/// 規劃核心：把手繪的筆畫貼到道路上。
+/// 1. 筆畫簡化後，轉角對齊路口，用「偏離筆畫越遠越貴」的成本找路
+/// 2. 刪掉不必要的折返；判斷筆畫之間的移動段是否與已畫的線重疊（不用暫停）
 final class ShapePlanner {
     let graph: RoadGraph
-    private let field: DistanceField
     private let router: Router
     private let anchors: SpatialGrid
 
     init(graph: RoadGraph) {
         self.graph = graph
-        field = DistanceField(graph: graph)
         router = Router(graph: graph)
         // 轉角只對齊到路口或道路端點，不會停在一條路的中間
         let anchorNodes = (0..<graph.nodeCount).filter { graph.adjacency[$0].count != 2 }
         anchors = SpatialGrid(points: graph.points, indices: anchorNodes)
-    }
-
-    // MARK: - 文字模式
-
-    private struct LaidGlyph {
-        let label: String
-        let def: GlyphDef
-        let offset: Double
-    }
-
-    private struct GlyphAdjust {
-        var du = 0.0, dv = 0.0, sw = 1.0, sh = 1.0
-    }
-
-    private struct Placement {
-        var center: XY
-        var height: Double
-        var rotation: Double
-        var adjust: [GlyphAdjust]
-    }
-
-    func planText(_ text: String,
-                  regionCenter: CLLocationCoordinate2D,
-                  regionHalfSize: XY,
-                  options: PlannerOptions,
-                  progress: @escaping (Double) -> Void) throws -> [PlannedRoute] {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { throw PlannerError.emptyText }
-        guard graph.nodeCount > 0 else { throw PlannerError.noRoads }
-
-        // 排版
-        var glyphs: [LaidGlyph] = []
-        var x = 0.0
-        for ch in trimmed {
-            guard let def = StrokeFont.glyph(for: ch) else { throw PlannerError.unsupportedCharacter(ch) }
-            if !def.strokes.isEmpty { glyphs.append(LaidGlyph(label: String(ch), def: def, offset: x)) }
-            x += def.width + options.letterSpacing
-        }
-        let totalWidth = x - options.letterSpacing
-        guard !glyphs.isEmpty else { throw PlannerError.emptyText }
-
-        let center = graph.projection.xy(regionCenter)
-        let rotations: [Double] = options.allowRotation
-            ? stride(from: -45.0, through: 45.0, by: 5).map { $0 * .pi / 180 }
-            : [0]
-
-        // 每個字的取樣點（單位座標），評分用
-        func unitSamples(height: Double) -> [[XY]] {
-            let step = 20.0 / height
-            return glyphs.map { g in g.def.strokes.flatMap { Geometry.densify($0, step: step) } }
-        }
-
-        func textFrame(_ g: Int, _ p: XY, _ pl: Placement) -> XY {
-            let a = pl.adjust[g]
-            return XY((glyphs[g].offset - totalWidth / 2) * pl.height + a.du + p.x * pl.height * a.sw,
-                      (p.y - 0.5) * pl.height * a.sh + a.dv)
-        }
-
-        func world(_ g: Int, _ p: XY, _ pl: Placement) -> XY {
-            pl.center + Geometry.rotate(textFrame(g, p, pl), by: pl.rotation)
-        }
-
-        var samplesCache: [Double: [[XY]]] = [:]
-        func samples(_ h: Double) -> [[XY]] {
-            if let s = samplesCache[h] { return s }
-            let s = unitSamples(height: h); samplesCache[h] = s; return s
-        }
-
-        func glyphFit(_ g: Int, _ pl: Placement) -> Double {
-            let pts = samples(pl.height)[g]
-            var sum = 0.0
-            for p in pts { let d = field.value(at: world(g, p, pl)); sum += d * d }
-            return (sum / Double(max(1, pts.count))).squareRoot()
-        }
-
-        func fit(_ pl: Placement) -> Double {
-            var worst = 0.0
-            for g in glyphs.indices { worst = max(worst, glyphFit(g, pl)) }
-            return worst
-        }
-
-        let neutral = [GlyphAdjust](repeating: GlyphAdjust(), count: glyphs.count)
-
-        // 1) 粗略搜尋
-        var coarse: [(Double, Placement)] = []
-        let stepXY = max(50, min(regionHalfSize.x, regionHalfSize.y) / 20)
-        let total = Double(options.size.heights.count * rotations.count)
-        var done = 0.0
-        for h in options.size.heights {
-            let unit = samples(h)
-            for rot in rotations {
-                try Task.checkCancellation()
-                // 字形取樣點相對中心的位移只跟 (h, rot) 有關，先算好
-                let base = Placement(center: XY(0, 0), height: h, rotation: rot, adjust: neutral)
-                let rel: [[XY]] = glyphs.indices.map { g in unit[g].map { world(g, $0, base) } }
-                var cx = -regionHalfSize.x
-                while cx <= regionHalfSize.x {
-                    var cy = -regionHalfSize.y
-                    while cy <= regionHalfSize.y {
-                        let c = center + XY(cx, cy)
-                        var worst = 0.0
-                        for g in rel.indices {
-                            var sum = 0.0
-                            for p in rel[g] { let d = field.value(at: c + p); sum += d * d }
-                            worst = max(worst, (sum / Double(max(1, rel[g].count))).squareRoot())
-                            if worst > 60 { break }
-                        }
-                        if worst < 60 { coarse.append((worst, Placement(center: c, height: h, rotation: rot, adjust: neutral))) }
-                        cy += stepXY
-                    }
-                    cx += stepXY
-                }
-                done += 1
-                progress(0.6 * done / total)
-            }
-        }
-        guard !coarse.isEmpty else { throw PlannerError.noRoute }
-        coarse.sort { $0.0 < $1.0 }
-
-        // 挑出彼此不同的候選
-        var seeds: [Placement] = []
-        for (_, pl) in coarse.prefix(400) {
-            let similar = seeds.contains { s in
-                simd_distance(s.center, pl.center) < 0.5 * max(s.height, pl.height)
-                    && abs(s.rotation - pl.rotation) < 12 * .pi / 180
-            }
-            if !similar { seeds.append(pl) }
-            if seeds.count >= max(6, options.candidateCount * 2) { break }
-        }
-
-        // 2) 局部微調整組字 3) 每個字各自微調 4) 實際找路
-        var results: [PlannedRoute] = []
-        for (i, seed) in seeds.enumerated() {
-            try Task.checkCancellation()
-            var best = seed
-            var bestFit = fit(best)
-            var improved = true
-            while improved {
-                improved = false
-                for d in [XY(20, 0), XY(-20, 0), XY(0, 20), XY(0, -20)] {
-                    var p = best; p.center += d
-                    let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
-                }
-                if options.allowRotation {
-                    for dr in [-1.5, 1.5] {
-                        var p = best; p.rotation += dr * .pi / 180
-                        let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
-                    }
-                }
-                for dh in [-0.05, 0.05] {
-                    var p = best; p.height *= 1 + dh
-                    let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
-                }
-            }
-
-            // 每個字獨立微調，但字與字之間保持間隔
-            let minGap = 0.12 * best.height
-            func interval(_ g: Int, _ a: GlyphAdjust) -> (Double, Double) {
-                let x0 = (glyphs[g].offset - totalWidth / 2) * best.height + a.du
-                return (x0, x0 + glyphs[g].def.width * best.height * a.sw)
-            }
-            for g in glyphs.indices {
-                var bestAdj = best.adjust[g]
-                var bestG = glyphFit(g, best)
-                for du in stride(from: -0.2, through: 0.2, by: 0.04) {
-                    for dv in stride(from: -0.15, through: 0.15, by: 0.03) {
-                        for sw in [0.7, 0.85, 1.0, 1.15, 1.3] {
-                            for sh in [0.85, 1.0, 1.1] {
-                                let a = GlyphAdjust(du: du * best.height, dv: dv * best.height, sw: sw, sh: sh)
-                                let iv = interval(g, a)
-                                if g > 0 && iv.0 - interval(g - 1, best.adjust[g - 1]).1 < minGap { continue }
-                                if g < glyphs.count - 1 && interval(g + 1, best.adjust[g + 1]).0 - iv.1 < minGap { continue }
-                                var p = best; p.adjust[g] = a
-                                let f = glyphFit(g, p)
-                                if f < bestG { bestG = f; bestAdj = a }
-                            }
-                        }
-                    }
-                }
-                best.adjust[g] = bestAdj
-            }
-
-            // 轉成實際座標的目標形狀，交給找路
-            var targets: [(label: String, glyph: Int, stroke: [XY])] = []
-            for g in glyphs.indices {
-                for s in glyphs[g].def.strokes {
-                    targets.append((glyphs[g].label, g, s.map { world(g, $0, best) }))
-                }
-            }
-            if var route = routeTargets(targets, title: trimmed, spurTolerance: 0.2 * best.height) {
-                route.letterHeight = best.height
-                route.rotationDegrees = -best.rotation * 180 / .pi
-                results.append(route)
-            }
-            progress(0.6 + 0.4 * Double(i + 1) / Double(seeds.count))
-        }
-        guard !results.isEmpty else { throw PlannerError.noRoute }
-        return Array(results.sorted { $0.score < $1.score }.prefix(options.candidateCount))
     }
 
     // MARK: - 手繪模式
@@ -279,6 +44,15 @@ final class ShapePlanner {
             throw PlannerError.noRoute
         }
         return route
+    }
+
+    /// 手繪時即時貼合：只把一筆貼到道路上（不算移動段、逐段路線），夠快可以邊畫邊算。
+    /// 回傳貼好的經緯度；這一筆附近沒有路就回傳 nil。
+    func snapStroke(_ stroke: [CLLocationCoordinate2D], simplifyTolerance: Double = 20) -> [CLLocationCoordinate2D]? {
+        guard stroke.count > 1, graph.nodeCount > 0 else { return nil }
+        let pts = Geometry.simplify(stroke.map { graph.projection.xy($0) }, tolerance: simplifyTolerance)
+        guard let p = routeStroke(pts, spurTolerance: 60), p.count > 1 else { return nil }
+        return p.map { graph.coordinate(of: $0) }
     }
 
     // MARK: - 找路
@@ -344,7 +118,8 @@ final class ShapePlanner {
             }
             transits.append(Transit(coordinates: p.map { graph.coordinate(of: $0) },
                                     length: total,
-                                    overlapsDrawing: total < 1 || overlap / total > 0.95))
+                                    overlapsDrawing: total < 1 || overlap / total > 0.95,
+                                    steps: Directions.steps(for: p, in: graph)))
         }
         return PlannedRoute(title: title, strokes: strokes, transits: transits)
     }
@@ -366,7 +141,7 @@ final class ShapePlanner {
         }
         if path.isEmpty, let a = snaps.first { path = [a] }
 
-        // 刪掉「去了又原路回來」的多餘折返，但保留字形本身需要的（尖端靠近字形轉角）
+        // 刪掉「去了又原路回來」的多餘折返，但保留圖形本身需要的（尖端靠近筆畫轉角）
         var changed = true
         while changed {
             changed = false

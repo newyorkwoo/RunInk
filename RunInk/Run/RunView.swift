@@ -14,10 +14,17 @@ struct RunView: View {
     @State private var confirmFinish = false
     @State private var showPermissionAlert = false
     @State private var camera: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
+    @State private var voice = VoiceGuide()
+    @State private var voiceOn = true
+    @State private var cues: RouteVoiceCues
+    /// 導航到第 1 筆起點（還沒開始記錄時）
+    @State private var approach: ApproachNavigator?
 
     init(route: PlannedRoute) {
         self.route = route
         _follower = State(initialValue: RouteFollower(route: route))
+        _cues = State(initialValue: RouteVoiceCues(route: route))
+        _approach = State(initialValue: route.strokes.first?.coordinates.first.map { ApproachNavigator(target: $0) })
     }
 
     var body: some View {
@@ -25,6 +32,10 @@ struct RunView: View {
             // 面板放在地圖的底部安全區域：跟隨目前位置時，位置會置中在面板上方看得到的範圍
             Map(position: $camera) {
                 RouteMapContent(route: route, opacity: 0.45)
+                // 走去起點的步行路線
+                if tracker.state == .idle, let r = approach?.route {
+                    MapPolyline(r.polyline).stroke(.blue, style: StrokeStyle(lineWidth: 5, lineCap: .round, dash: [1, 9]))
+                }
                 ForEach(Array(tracker.segments.enumerated()), id: \.offset) { _, seg in
                     MapPolyline(coordinates: seg.map(\.coordinate)).stroke(.orange, lineWidth: 6)
                 }
@@ -56,7 +67,12 @@ struct RunView: View {
                 Text("請到「設定 > 隱私權 > 定位服務」允許這個 App 使用定位，才能記錄跑步軌跡。")
             }
         }
-        .onAppear { tracker.prepare() }
+        .onAppear {
+            approach?.speak = { [voice] in voice.speak($0) }
+            tracker.prepare()
+        }
+        .onDisappear { voice.stop() }
+        .onChange(of: voiceOn) { _, on in voice.isEnabled = on }
         .onChange(of: tracker.authorizationDenied, initial: true) { _, denied in
             showPermissionAlert = denied
         }
@@ -66,10 +82,16 @@ struct RunView: View {
     }
 
     private func handle(_ loc: CLLocation) {
-        // 按「開始」前（走去起點的路上）和結束後都不更新進度，以免進度先往前跑
+        // 還沒開始：導航到第 1 筆起點，到了就自動開始記錄
+        if tracker.state == .idle, let approach {
+            approach.update(with: loc)
+            if approach.arrived { tracker.start() } else { return }
+        }
+        // 結束後不更新進度
         guard tracker.state == .running || tracker.state == .paused,
               let s = follower.update(with: loc) else { return }
         status = s
+        if let text = cues.update(with: s) { voice.speak(text) }
         guard autoPause, tracker.state == .running || (tracker.state == .paused && autoPaused) else { return }
         if case .transit(pausable: true) = follower.legs[s.legIndex].kind {
             if tracker.state == .running { tracker.pause(); autoPaused = true }
@@ -89,6 +111,7 @@ struct RunView: View {
                 }
             }
             Toggle("移動段自動暫停記錄", isOn: $autoPause).font(.subheadline)
+            Toggle("語音導航", isOn: $voiceOn).font(.subheadline)
             controls
         }
         .padding()
@@ -112,8 +135,15 @@ struct RunView: View {
                 Label("偏離路線 \(Int(s.offRoute)) m", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             }
+        } else if tracker.state == .idle, let approach, let d = approach.distanceToTarget {
+            Label("前往第 1 筆起點・還有 \(Int(d)) m", systemImage: "figure.walk")
+                .font(.headline)
+            if let text = approach.currentInstruction {
+                Text(text).font(.subheadline)
+            }
+            Text("到了會自動開始記錄，也可以直接按「開始」。").font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("到第一段的起點（地圖上的圓點）後按「開始」。").font(.subheadline)
+            Text("到第 1 筆的起點（地圖上標著 1 的圓點）會自動開始記錄，也可以直接按「開始」。").font(.subheadline)
         }
     }
 
@@ -121,7 +151,7 @@ struct RunView: View {
     private var controls: some View {
         switch tracker.state {
         case .idle:
-            Button { tracker.start() } label: { Label("開始", systemImage: "play.fill").frame(maxWidth: .infinity) }
+            Button { approach?.stop(); tracker.start() } label: { Label("開始", systemImage: "play.fill").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
         case .running:
             HStack {

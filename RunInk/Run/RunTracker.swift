@@ -32,7 +32,9 @@ final class RunTracker: NSObject, CLLocationManagerDelegate {
 
     func prepare() {
         manager.requestWhenInUseAuthorization()
-        manager.startUpdatingLocation()   // 先顯示位置，尚未記錄
+        // 先顯示位置，尚未記錄；走去起點的路上螢幕關著也要能語音導航
+        enableBackground()
+        manager.startUpdatingLocation()
     }
 
     func start() {
@@ -79,6 +81,7 @@ final class RunTracker: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationDenied = manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted
+        if state != .finished { enableBackground() }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -97,6 +100,8 @@ final class RunTracker: NSObject, CLLocationManagerDelegate {
 struct RouteFollower {
     struct Status {
         var legIndex: Int
+        /// 這段已經跑了多遠（公尺）
+        var distanceInLeg: Double
         var remainingInLeg: Double
         var offRoute: Double
     }
@@ -174,6 +179,7 @@ struct RouteFollower {
         }
         if bestD < Self.onRouteDistance { progressIndex = best }
         let p = points[progressIndex]
-        return Status(legIndex: p.leg, remainingInLeg: legLengths[p.leg] - p.distFromLegStart, offRoute: nearest)
+        return Status(legIndex: p.leg, distanceInLeg: p.distFromLegStart,
+                      remainingInLeg: legLengths[p.leg] - p.distFromLegStart, offRoute: nearest)
     }
 }

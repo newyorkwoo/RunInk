@@ -13,16 +13,20 @@ struct PlannerView: View {
 
     var body: some View {
         NavigationStack {
-            // 面板放在地圖的底部安全區域：地圖照樣畫在面板後面，
-            // 但縮放到路線時只會用面板上方看得到的範圍，路線不會被面板蓋住
+            // 控制面板放在地圖的底部安全區域：地圖照樣畫在面板後面，置中、定位按鈕都以面板上方為準。
+            // 規劃好的路線面板則「浮」在地圖上：它出現或消失時地圖不會跟著移動。
             map
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 10) {
-                        if !vm.candidates.isEmpty && !vm.isDrawing { candidatePanel }
-                        controlPanel
+                .overlay(alignment: .bottom) {
+                    if !vm.candidates.isEmpty && !vm.isDrawing {
+                        candidatePanel
+                            .padding(.horizontal)
+                            .padding(.bottom, PlannerViewModel.candidatePanelGap)
                     }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    controlPanel
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
                 }
             .navigationTitle("跑字 RunInk")
             .navigationBarTitleDisplayMode(.inline)
@@ -46,16 +50,26 @@ struct PlannerView: View {
 
     private var map: some View {
         MapReader { proxy in
-            Map(position: $vm.camera, interactionModes: vm.isDrawing ? [] : .all) {
+            Map(position: $vm.camera) {
                 UserAnnotation()
                 if let r = vm.selected, !vm.isDrawing {
-                    RouteMapContent(route: r)
+                    RouteMapContent(route: r, playback: vm.playback, playbackDistance: vm.playbackDistance)
                 }
-                ForEach(Array(vm.drawnStrokes.enumerated()), id: \.offset) { _, s in
-                    MapPolyline(coordinates: s).stroke(.yellow, lineWidth: 4)
+                // 手指畫的線淡淡的留著當參考，貼合道路後的線畫在上面
+                ForEach(vm.drawnStrokes) { s in
+                    if let snapped = s.snapped {
+                        MapPolyline(coordinates: s.raw).stroke(.yellow.opacity(0.5), lineWidth: 2)
+                        MapPolyline(coordinates: snapped).stroke(.orange, lineWidth: 5)
+                    } else {
+                        MapPolyline(coordinates: s.raw).stroke(.yellow, lineWidth: 4)
+                    }
                 }
                 if vm.currentStroke.count > 1 {
-                    MapPolyline(coordinates: vm.currentStroke).stroke(.yellow, lineWidth: 4)
+                    MapPolyline(coordinates: vm.currentStroke)
+                        .stroke(.yellow.opacity(vm.currentSnapped.count > 1 ? 0.5 : 1), lineWidth: vm.currentSnapped.count > 1 ? 2 : 4)
+                }
+                if vm.currentSnapped.count > 1 {
+                    MapPolyline(coordinates: vm.currentSnapped).stroke(.orange, lineWidth: 5)
                 }
             }
             .mapStyle(vm.satellite ? .hybrid : .standard)
@@ -64,20 +78,18 @@ struct PlannerView: View {
                 MapCompass()
                 MapScaleView()
             }
-            .onMapCameraChange(frequency: .onEnd) { vm.visibleRegion = $0.region }
-            .overlay {
-                if vm.isDrawing {
-                    Color.white.opacity(0.01)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { v in
-                                    if let c = proxy.convert(v.location, from: .local) { vm.addDrawPoint(c) }
-                                }
-                                .onEnded { _ in vm.endStroke() }
-                        )
-                }
-            }
+            .onMapCameraChange(frequency: .onEnd) { vm.mapCameraChanged() }
+            // 地圖看得到的部分在螢幕上的位置；螢幕上的點都用整個螢幕的座標換成經緯度
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { vm.mapFrame = $0 }
+            .onAppear { vm.coordinateAt = { proxy.convert($0, from: .global) } }
+            // 畫圖時：一根手指畫，兩根手指照常移動、縮放、旋轉地圖
+            .gesture(DrawGesture(
+                isEnabled: vm.isDrawing,
+                onChanged: { p in
+                    if let c = proxy.convert(p, from: .global) { vm.addDrawPoint(c) }
+                },
+                onEnded: { vm.endStroke() },
+                onCancelled: { vm.cancelStroke() }))
         }
     }
 
@@ -85,55 +97,39 @@ struct PlannerView: View {
 
     private var controlPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("模式", selection: $vm.mode) {
-                ForEach(PlannerViewModel.Mode.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .disabled(vm.isBusy)
-
-            if vm.mode == .text {
-                HStack {
-                    TextField("要跑的文字，例如 307", text: $vm.text)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                    Picker("大小", selection: $vm.size) {
-                        ForEach(ShapeSize.allCases) { Text($0.label).tag($0) }
+            HStack {
+                if vm.isDrawing {
+                    Button { vm.finishDrawing() } label: {
+                        Label("完成", systemImage: "checkmark").frame(maxWidth: .infinity)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 120)
-                }
-                Toggle("自動旋轉，配合當地道路方向", isOn: $vm.allowRotation)
-                    .font(.subheadline)
-                Text("會在目前地圖畫面中找最貼合道路的位置。支援 \(StrokeFont.supportedCharacters)。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button { vm.planText() } label: {
-                    Label("規劃路線", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(vm.isBusy)
-            } else {
-                HStack {
-                    Button(vm.isDrawing ? "完成繪圖" : "開始畫") {
-                        if vm.isDrawing { vm.endStroke() }
-                        vm.isDrawing.toggle()
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button { vm.startDrawing() } label: {
+                        Label("開始畫", systemImage: "scribble").frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isBusy)
+                }
+                Button("復原") { vm.undoStroke() }
                     .buttonStyle(.bordered)
-                    Button("復原") { vm.undoStroke() }.disabled(vm.drawnStrokes.isEmpty)
-                    Button("清除", role: .destructive) { vm.clearDrawing() }.disabled(vm.drawnStrokes.isEmpty)
-                }
-                Text(vm.isDrawing
-                     ? "用手指在地圖上畫，可以分好幾筆。畫圖時地圖不能拖動。"
-                     : "先把地圖移到要跑的地方，再按「開始畫」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .disabled(vm.drawnStrokes.isEmpty)
+                Button("清除", role: .destructive) { vm.clearDrawing() }
+                    .buttonStyle(.bordered)
+                    .disabled(vm.drawnStrokes.isEmpty)
+            }
+            Text(vm.isDrawing
+                 ? "一根手指畫圖，畫的線會即時貼到道路上（橘色）；兩根手指移動、縮放地圖。可以分好幾筆，畫完按「完成」。"
+                 : "先把地圖移到要跑的地方，再按「開始畫」。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            // 上次規劃失敗時留著的筆畫：不用重畫，直接再試一次
+            if !vm.isDrawing && !vm.drawnStrokes.isEmpty && vm.candidates.isEmpty {
                 Button { vm.snapDrawing() } label: {
-                    Label("貼合道路", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    Label("產生路線", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(vm.drawnStrokes.isEmpty || vm.isBusy)
+                .buttonStyle(.bordered)
+                .disabled(vm.isBusy)
             }
 
             statusView
@@ -172,11 +168,27 @@ struct PlannerView: View {
 
     private var candidatePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if vm.candidates.count > 1 {
-                Picker("方案", selection: $vm.selectedIndex) {
-                    ForEach(vm.candidates.indices, id: \.self) { Text("方案 \($0 + 1)").tag($0) }
+            HStack {
+                if vm.candidates.count > 1 {
+                    Picker("方案", selection: $vm.selectedIndex) {
+                        ForEach(vm.candidates.indices, id: \.self) { Text("方案 \($0 + 1)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } else {
+                    Spacer()
                 }
-                .pickerStyle(.segmented)
+                // 依跑步順序在地圖上再跑一遍
+                Button {
+                    if vm.playback == nil { vm.playRoute() } else { vm.stopPlayback() }
+                } label: {
+                    Image(systemName: vm.playback == nil ? "play.fill" : "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(vm.playback == nil ? "播放順序" : "停止播放")
+                // 清掉規劃結果，回到選畫面的狀態，可以調整地圖再重新規劃
+                Button("清除", role: .destructive) { vm.clearRoutes() }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("清除規劃路線")
             }
             if let r = vm.selected {
                 RouteSummary(route: r)
@@ -188,41 +200,90 @@ struct PlannerView: View {
                     }
                     .buttonStyle(.bordered)
                     Spacer()
-                    Button { runRoute = r } label: { Label("開始跑步", systemImage: "figure.run") }
+                    Button { runRoute = r } label: { Label("開始移動", systemImage: "figure.run") }
                         .buttonStyle(.borderedProminent)
                 }
             }
         }
         .padding()
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .onChange(of: vm.selectedIndex) { _, _ in
-            if let r = vm.selected { vm.focus(on: r) }
-        }
     }
 }
 
-/// 在地圖上畫出規劃好的路線：彩色實線 = 要畫的字，灰色虛線 = 移動段。
+/// 在地圖上畫出規劃好的路線：彩色實線 = 要畫的筆畫，灰色虛線 = 移動段。
+/// 每一筆的起點標上跑步順序（1、2、3…）。
+/// 有 playback 時依跑步順序播放：整條路線先淡淡顯示，跑過的部分再畫上去，跑者標記沿著路線移動。
 struct RouteMapContent: MapContent {
     let route: PlannedRoute
     var opacity = 1.0
+    var playback: RouteProgress?
+    var playbackDistance = 0.0
 
     var body: some MapContent {
+        let base = playback == nil ? opacity : opacity * 0.25
         ForEach(route.transits) { t in
             MapPolyline(coordinates: t.coordinates)
-                .stroke(.gray.opacity(opacity), style: StrokeStyle(lineWidth: 3, dash: t.overlapsDrawing ? [2, 4] : [8, 6]))
+                .stroke(.gray.opacity(base), style: transitStyle(pausable: !t.overlapsDrawing))
         }
         ForEach(route.strokes) { s in
             MapPolyline(coordinates: s.coordinates)
-                .stroke(RoutePalette.color(s.glyphIndex).opacity(opacity), lineWidth: 5)
+                .stroke(RoutePalette.color(s.glyphIndex).opacity(base), lineWidth: 5)
         }
-        ForEach(route.strokes.filter { !$0.coordinates.isEmpty }) { s in
-            Annotation(s.label, coordinate: s.coordinates[0]) {
-                Circle()
-                    .fill(RoutePalette.color(s.glyphIndex))
-                    .frame(width: 14, height: 14)
-                    .overlay(Circle().stroke(.white, lineWidth: 2))
+        if let playback {
+            ForEach(playback.revealed(at: playbackDistance)) { leg in
+                switch leg.kind {
+                case .draw(_, let colorIndex):
+                    MapPolyline(coordinates: leg.coordinates)
+                        .stroke(RoutePalette.color(colorIndex).opacity(opacity), lineWidth: 6)
+                case .transit(let pausable):
+                    MapPolyline(coordinates: leg.coordinates)
+                        .stroke(.gray.opacity(opacity), style: transitStyle(pausable: pausable, width: 4))
+                }
             }
         }
+        ForEach(Array(route.strokes.enumerated()).filter { !$0.element.coordinates.isEmpty }, id: \.element.id) { k, s in
+            Annotation(s.label, coordinate: s.coordinates[0]) {
+                Text("\(k + 1)")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 20, minHeight: 20)
+                    .background(Circle().fill(RoutePalette.color(s.glyphIndex)))
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+                    .opacity(opacity)
+                    .accessibilityLabel("第 \(k + 1) 段起點")
+            }
+        }
+        if let end = route.strokes.last?.coordinates.last {
+            Annotation("終點", coordinate: end) {
+                Image(systemName: "flag.checkered")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(.black))
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+                    .opacity(opacity)
+            }
+        }
+        if let playback, let p = playback.position(at: playbackDistance) {
+            Annotation("", coordinate: p.coordinate) {
+                Image(systemName: "figure.run")
+                    .font(.footnote.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(runnerColor(p.kind)))
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+                    .shadow(radius: 2)
+            }
+        }
+    }
+
+    private func transitStyle(pausable: Bool, width: CGFloat = 3) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, dash: pausable ? [8, 6] : [2, 4])
+    }
+
+    private func runnerColor(_ kind: PlannedRoute.Leg.Kind) -> Color {
+        if case .draw(_, let i) = kind { return RoutePalette.color(i) }
+        return .gray
     }
 }
 
@@ -231,16 +292,13 @@ struct RouteSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("畫字 \(km(route.drawingLength))・移動段 \(km(route.transitLength))")
+            Text("畫圖 \(km(route.drawingLength))・移動段 \(km(route.transitLength))")
                 .font(.headline)
             Text(route.needsNoPause
                  ? "移動段都跑在已畫的線上，可以一路跑完不用暫停"
                  : "其中 \(km(route.pausableTransitLength)) 建議暫停記錄（地圖上的長虛線）")
                 .font(.caption)
-            HStack {
-                if let h = route.letterHeight { Text("字高約 \(Int(h)) m") }
-                Text("與形狀平均偏差 \(Int(route.worstMeanDeviation)) m")
-            }
+            Text("與手繪圖形平均偏差 \(Int(route.worstMeanDeviation)) m")
             .font(.caption)
             .foregroundStyle(.secondary)
         }

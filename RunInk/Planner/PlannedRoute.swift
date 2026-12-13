@@ -1,7 +1,7 @@
 import Foundation
 import CoreLocation
 
-/// 一段「要畫出來」的路線（通常是一個字，或手繪的一筆）。
+/// 一段「要畫出來」的路線：手繪的一筆。
 struct RoutedStroke: Identifiable {
     let id = UUID()
     let label: String
@@ -21,12 +21,18 @@ struct Transit: Identifiable {
     let length: Double
     /// 這段完全跑在已畫的線上 → 軌跡看不出來，不用暫停記錄。
     let overlapsDrawing: Bool
+    /// 逐段轉彎說明（語音導航用）
+    var steps: [RouteStep] = []
 }
 
 struct RouteStep: Identifiable {
     let id = UUID()
     let instruction: String
     let distance: Double
+    /// 這一步從這段路線起點算起的距離（公尺）：語音導航在快到這裡時提示
+    var start = 0.0
+    /// 念出來的說法（不念括號裡的方位，「m」念成「公尺」）
+    var speech = ""
 }
 
 struct PlannedRoute: Identifiable {
@@ -35,9 +41,6 @@ struct PlannedRoute: Identifiable {
     let strokes: [RoutedStroke]
     /// transits[i] 連接 strokes[i] 與 strokes[i+1]
     let transits: [Transit]
-    /// 文字模式才有：字高（公尺）與旋轉角度（度）
-    var letterHeight: Double?
-    var rotationDegrees: Double?
 
     var drawingLength: Double { strokes.reduce(0) { $0 + $1.length } }
     var transitLength: Double { transits.reduce(0) { $0 + $1.length } }
@@ -52,9 +55,10 @@ struct PlannedRoute: Identifiable {
     var legs: [Leg] {
         var out: [Leg] = []
         for (i, s) in strokes.enumerated() {
-            out.append(Leg(kind: .draw(label: s.label, colorIndex: s.glyphIndex), coordinates: s.coordinates))
+            out.append(Leg(kind: .draw(label: s.label, colorIndex: s.glyphIndex), coordinates: s.coordinates, steps: s.steps))
             if i < transits.count {
-                out.append(Leg(kind: .transit(pausable: !transits[i].overlapsDrawing), coordinates: transits[i].coordinates))
+                out.append(Leg(kind: .transit(pausable: !transits[i].overlapsDrawing), coordinates: transits[i].coordinates,
+                               steps: transits[i].steps))
             }
         }
         return out
@@ -67,5 +71,6 @@ struct PlannedRoute: Identifiable {
         }
         let kind: Kind
         let coordinates: [CLLocationCoordinate2D]
+        var steps: [RouteStep] = []
     }
 }

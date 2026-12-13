@@ -9,10 +9,6 @@ struct RouteDetailView: View {
             List {
                 Section {
                     RouteSummary(route: route)
-                    if let rot = route.rotationDegrees, abs(rot) >= 5 {
-                        Text("整組字旋轉約 \(Int(abs(rot).rounded()))°，跑完後把地圖轉個角度就能正著看。")
-                            .font(.caption)
-                    }
                     Text("出發前請用衛星地圖或實地確認：遇到柵欄、「私人土地」告示就不要進入。地圖資料不一定標記了所有私人道路。")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -51,3 +47,4 @@ struct RouteDetailView: View {
         }
     }
 }
+

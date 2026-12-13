@@ -170,74 +170,7 @@ struct SpatialGrid {
     }
 }
 
-/// 「離最近道路有多遠」的距離場（10 公尺一格），用來快速評估字形貼合度。
-struct DistanceField {
-    let origin: XY
-    let resolution: Double
-    let width: Int
-    let height: Int
-    private var d: [Float]
-    static let cap: Double = 100
-
-    init(graph: RoadGraph, resolution: Double = 10, margin: Double = 300) {
-        var minP = XY(.infinity, .infinity), maxP = XY(-.infinity, -.infinity)
-        for p in graph.points { minP = simd_min(minP, p); maxP = simd_max(maxP, p) }
-        if graph.points.isEmpty { minP = XY(0, 0); maxP = XY(1, 1) }
-        let org = minP - XY(margin, margin)
-        origin = org
-        self.resolution = resolution
-        let w = Int((maxP.x - minP.x + 2 * margin) / resolution) + 1
-        let h = Int((maxP.y - minP.y + 2 * margin) / resolution) + 1
-        width = w
-        height = h
-        var f = [Float](repeating: Float(1e6), count: w * h)
-        func mark(_ p: XY) {
-            let ix = Int((p.x - org.x) / resolution), iy = Int((p.y - org.y) / resolution)
-            if ix >= 0, iy >= 0, ix < w, iy < h { f[iy * w + ix] = 0 }
-        }
-        for a in 0..<graph.nodeCount {
-            for e in graph.adjacency[a] where e.to > a {
-                for p in Geometry.densify([graph.points[a], graph.points[e.to]], step: resolution / 2) { mark(p) }
-            }
-        }
-        // 兩次掃描的 chamfer 距離轉換（近似歐氏距離）
-        let s = Float(resolution), dg = Float(resolution * 2.0.squareRoot())
-        for y in 0..<h {
-            for x in 0..<w {
-                var v = f[y * w + x]
-                if x > 0 { v = min(v, f[y * w + x - 1] + s) }
-                if y > 0 {
-                    v = min(v, f[(y - 1) * w + x] + s)
-                    if x > 0 { v = min(v, f[(y - 1) * w + x - 1] + dg) }
-                    if x < w - 1 { v = min(v, f[(y - 1) * w + x + 1] + dg) }
-                }
-                f[y * w + x] = v
-            }
-        }
-        for y in stride(from: h - 1, through: 0, by: -1) {
-            for x in stride(from: w - 1, through: 0, by: -1) {
-                var v = f[y * w + x]
-                if x < w - 1 { v = min(v, f[y * w + x + 1] + s) }
-                if y < h - 1 {
-                    v = min(v, f[(y + 1) * w + x] + s)
-                    if x < w - 1 { v = min(v, f[(y + 1) * w + x + 1] + dg) }
-                    if x > 0 { v = min(v, f[(y + 1) * w + x - 1] + dg) }
-                }
-                f[y * w + x] = v
-            }
-        }
-        d = f
-    }
-
-    @inline(__always)
-    func value(at p: XY) -> Double {
-        let ix = Int((p.x - origin.x) / resolution), iy = Int((p.y - origin.y) / resolution)
-        guard ix >= 0, iy >= 0, ix < width, iy < height else { return Self.cap }
-        return min(Double(d[iy * width + ix]), Self.cap)
-    }
-}
-
-/// A* 最短路徑。成本函數由呼叫者決定（例如：偏離目標字形越遠越貴）。
+/// A* 最短路徑。成本函數由呼叫者決定（例如：偏離手繪筆畫越遠越貴）。
 struct Router {
     let graph: RoadGraph
 
