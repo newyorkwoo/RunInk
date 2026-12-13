@@ -76,7 +76,7 @@ RunInk/
 
 ## 正式上架給客戶前要處理
 
-- **道路資料伺服器**：程式預設用公用的 `overpass-api.de`，只適合開發測試，有使用量限制。客戶多時請自架 Overpass，或改用付費的 OSM 資料服務；改 `OverpassClient.endpoint` 即可。
+- **道路資料伺服器**：程式預設用公用的 `overpass-api.de`，忙碌時自動重試一次，再改用 `maps.mail.ru` 的公用伺服器。公用伺服器有使用量限制、也常常忙碌，只適合開發測試。客戶多時請自架 Overpass，或改用付費的 OSM 資料服務；改 `OverpassClient.endpoints` 即可。
 - **資料授權**：OpenStreetMap 資料是 ODbL 授權，App 內必須標示「© OpenStreetMap 貢獻者」（已加在規劃畫面）。
 - **私人道路**：OSM 不一定標記了所有私人道路。App 已提醒客戶出發前確認。可以考慮加上「回報不能走的路段」功能，讓之後的規劃自動避開。
 - **安全提示**：規劃會盡量避開大馬路，但移動段仍可能經過，可以在跑步畫面加上提醒。
