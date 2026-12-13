@@ -35,7 +35,7 @@ struct PlannedRoute: Identifiable {
     let strokes: [RoutedStroke]
     /// transits[i] 連接 strokes[i] 與 strokes[i+1]
     let transits: [Transit]
-    /// 文字模式才有：字高（公尺）與旋轉角度（度）
+    /// 文字模式才有：字高（公尺）與字的上方朝向的方位（度，0 = 北、90 = 東，順時針）
     var letterHeight: Double?
     var rotationDegrees: Double?
 

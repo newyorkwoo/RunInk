@@ -2,11 +2,13 @@ import Foundation
 import CoreLocation
 import simd
 
-enum PlannerError: LocalizedError {
+enum PlannerError: LocalizedError, Equatable {
     case unsupportedCharacter(Character)
     case emptyText
     case noRoads
     case noRoute
+    case doesNotFit
+    case viewTooSmall
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +16,8 @@ enum PlannerError: LocalizedError {
         case .emptyText: return "請輸入要跑出來的文字。"
         case .noRoads: return "這個區域找不到可以跑步的道路。"
         case .noRoute: return "找不到適合的路線，試試換個區域、把地圖拉大一點，或改變字的大小。"
+        case .doesNotFit: return "目前的地圖畫面放不下這段文字。請把地圖縮小（拉遠）一點，或改選比較小的字。"
+        case .viewTooSmall: return "選定的畫面太小，字會小到跑不出形狀。請把地圖拉遠一點再規劃。"
         }
     }
 }
@@ -28,19 +32,23 @@ enum ShapeSize: String, CaseIterable, Identifiable {
         case .large: return "大"
         }
     }
-    /// 搜尋的字高（公尺）
-    var heights: [Double] {
+    /// 字高佔「選定畫面放得下的最大字高」的比例。字會填滿使用者選的畫面，
+    /// 所以想要字大一點、筆畫清楚，就把地圖拉遠框大一點的範圍。
+    var fillFractions: [Double] {
         switch self {
-        case .small: return [250, 320, 400]
-        case .medium: return [400, 500, 620]
-        case .large: return [650, 800, 950]
+        case .small: return [0.45, 0.55, 0.65]
+        case .medium: return [0.65, 0.75, 0.85]
+        case .large: return [0.8, 0.9, 1.0]
         }
     }
 }
 
 struct PlannerOptions {
     var size: ShapeSize = .medium
-    /// 允許整組字旋轉去配合道路方向（多數地方道路不是正南北向，建議開啟）
+    /// 字的上方朝哪個方位（度，0 = 北、90 = 東），也就是地圖畫面上方的方向。
+    /// 範圍（regionHalfSize）也是沿著這個方向的畫面座標。
+    var heading = 0.0
+    /// 允許整組字在 heading 左右 45° 內旋轉去配合道路方向（多數地方道路不是正南北向，建議開啟）
     var allowRotation = true
     var letterSpacing = 0.35
     var candidateCount = 3
@@ -86,6 +94,9 @@ final class ShapePlanner {
         var adjust: [GlyphAdjust]
     }
 
+    /// - Parameters:
+    ///   - regionCenter: 使用者選定的地圖畫面（看得到的部分）的中心
+    ///   - regionHalfSize: 畫面的半寬、半高（公尺，沿著畫面方向）。整組字都會排在這個範圍內。
     func planText(_ text: String,
                   regionCenter: CLLocationCoordinate2D,
                   regionHalfSize: XY,
@@ -107,9 +118,11 @@ final class ShapePlanner {
         guard !glyphs.isEmpty else { throw PlannerError.emptyText }
 
         let center = graph.projection.xy(regionCenter)
+        // 畫面座標 → 平面座標的旋轉角（逆時針為正）：方位 heading 朝上 = 逆時針轉 -heading
+        let screenRotation = -options.heading * .pi / 180
         let rotations: [Double] = options.allowRotation
-            ? stride(from: -45.0, through: 45.0, by: 5).map { $0 * .pi / 180 }
-            : [0]
+            ? stride(from: -45.0, through: 45.0, by: 5).map { screenRotation + $0 * .pi / 180 }
+            : [screenRotation]
 
         // 每個字的取樣點（單位座標），評分用
         func unitSamples(height: Double) -> [[XY]] {
@@ -148,23 +161,53 @@ final class ShapePlanner {
 
         let neutral = [GlyphAdjust](repeating: GlyphAdjust(), count: glyphs.count)
 
+        /// 平面座標 → 畫面座標（相對畫面中心，x 往畫面右、y 往畫面上）
+        func toScreen(_ p: XY) -> XY { Geometry.rotate(p - center, by: -screenRotation) }
+        func inView(_ q: XY) -> Bool { abs(q.x) <= regionHalfSize.x + 1 && abs(q.y) <= regionHalfSize.y + 1 }
+        /// 這個字整個都在選定的畫面內
+        func glyphInView(_ g: Int, _ pl: Placement) -> Bool {
+            samples(pl.height)[g].allSatisfy { inView(toScreen(world(g, $0, pl))) }
+        }
+        func allInView(_ pl: Placement) -> Bool { glyphs.indices.allSatisfy { glyphInView($0, pl) } }
+
+        /// lo…hi 之間每隔 step 取一點；範圍比 step 小時取中間
+        func positions(_ lo: Double, _ hi: Double, _ step: Double) -> [Double] {
+            hi - lo < step ? [(lo + hi) / 2] : Array(stride(from: lo, through: hi, by: step))
+        }
+
+        // 字高跟著選定的畫面：整組字（寬 totalWidth × 高 1）放得下的最大字高，再乘上大小比例
+        let maxHeight = min(2 * regionHalfSize.y, 2 * regionHalfSize.x / max(totalWidth, 0.1))
+        let heights = options.size.fillFractions.map { $0 * maxHeight }.filter { $0 >= Self.minLetterHeight }
+        guard !heights.isEmpty else { throw PlannerError.viewTooSmall }
+
         // 1) 粗略搜尋
         var coarse: [(Double, Placement)] = []
+        var anyFits = false
         let stepXY = max(50, min(regionHalfSize.x, regionHalfSize.y) / 20)
-        let total = Double(options.size.heights.count * rotations.count)
+        let total = Double(heights.count * rotations.count)
         var done = 0.0
-        for h in options.size.heights {
+        for h in heights {
             let unit = samples(h)
             for rot in rotations {
                 try Task.checkCancellation()
                 // 字形取樣點相對中心的位移只跟 (h, rot) 有關，先算好
                 let base = Placement(center: XY(0, 0), height: h, rotation: rot, adjust: neutral)
                 let rel: [[XY]] = glyphs.indices.map { g in unit[g].map { world(g, $0, base) } }
-                var cx = -regionHalfSize.x
-                while cx <= regionHalfSize.x {
-                    var cy = -regionHalfSize.y
-                    while cy <= regionHalfSize.y {
-                        let c = center + XY(cx, cy)
+                // 整組字在畫面座標的外框 → 字的中心可以放的範圍（整組字都要在畫面內）
+                var lo = XY(Double.infinity, .infinity), hi = XY(-Double.infinity, -.infinity)
+                for p in rel.joined() {
+                    let q = Geometry.rotate(p, by: -screenRotation)
+                    lo = simd_min(lo, q); hi = simd_max(hi, q)
+                }
+                let xMin = -regionHalfSize.x - lo.x, xMax = regionHalfSize.x - hi.x
+                let yMin = -regionHalfSize.y - lo.y, yMax = regionHalfSize.y - hi.y
+                done += 1
+                progress(0.6 * done / total)
+                guard xMin <= xMax, yMin <= yMax else { continue }   // 這個大小／角度放不下
+                anyFits = true
+                for cx in positions(xMin, xMax, stepXY) {
+                    for cy in positions(yMin, yMax, stepXY) {
+                        let c = center + Geometry.rotate(XY(cx, cy), by: screenRotation)
                         var worst = 0.0
                         for g in rel.indices {
                             var sum = 0.0
@@ -173,14 +216,11 @@ final class ShapePlanner {
                             if worst > 60 { break }
                         }
                         if worst < 60 { coarse.append((worst, Placement(center: c, height: h, rotation: rot, adjust: neutral))) }
-                        cy += stepXY
                     }
-                    cx += stepXY
                 }
-                done += 1
-                progress(0.6 * done / total)
             }
         }
+        guard anyFits else { throw PlannerError.doesNotFit }
         guard !coarse.isEmpty else { throw PlannerError.noRoute }
         coarse.sort { $0.0 < $1.0 }
 
@@ -206,17 +246,17 @@ final class ShapePlanner {
                 improved = false
                 for d in [XY(20, 0), XY(-20, 0), XY(0, 20), XY(0, -20)] {
                     var p = best; p.center += d
-                    let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
+                    let f = fit(p); if f < bestFit && allInView(p) { best = p; bestFit = f; improved = true }
                 }
                 if options.allowRotation {
                     for dr in [-1.5, 1.5] {
                         var p = best; p.rotation += dr * .pi / 180
-                        let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
+                        let f = fit(p); if f < bestFit && allInView(p) { best = p; bestFit = f; improved = true }
                     }
                 }
                 for dh in [-0.05, 0.05] {
                     var p = best; p.height *= 1 + dh
-                    let f = fit(p); if f < bestFit { best = p; bestFit = f; improved = true }
+                    let f = fit(p); if f < bestFit && allInView(p) { best = p; bestFit = f; improved = true }
                 }
             }
 
@@ -239,7 +279,7 @@ final class ShapePlanner {
                                 if g < glyphs.count - 1 && interval(g + 1, best.adjust[g + 1]).0 - iv.1 < minGap { continue }
                                 var p = best; p.adjust[g] = a
                                 let f = glyphFit(g, p)
-                                if f < bestG { bestG = f; bestAdj = a }
+                                if f < bestG && glyphInView(g, p) { bestG = f; bestAdj = a }
                             }
                         }
                     }
@@ -256,13 +296,22 @@ final class ShapePlanner {
             }
             if var route = routeTargets(targets, title: trimmed, spurTolerance: 0.2 * best.height) {
                 route.letterHeight = best.height
-                route.rotationDegrees = -best.rotation * 180 / .pi
+                route.rotationDegrees = Self.normalizedDegrees(-best.rotation * 180 / .pi)
                 results.append(route)
             }
             progress(0.6 + 0.4 * Double(i + 1) / Double(seeds.count))
         }
         guard !results.isEmpty else { throw PlannerError.noRoute }
         return Array(results.sorted { $0.score < $1.score }.prefix(options.candidateCount))
+    }
+
+    /// 字比這個還矮，道路的間距就畫不出字形（公尺）
+    static let minLetterHeight = 150.0
+
+    /// 換算到 0..<360
+    static func normalizedDegrees(_ d: Double) -> Double {
+        let r = d.truncatingRemainder(dividingBy: 360)
+        return r < 0 ? r + 360 : r
     }
 
     // MARK: - 手繪模式
@@ -279,6 +328,15 @@ final class ShapePlanner {
             throw PlannerError.noRoute
         }
         return route
+    }
+
+    /// 手繪時即時貼合：只把一筆貼到道路上（不算移動段、逐段路線），夠快可以邊畫邊算。
+    /// 回傳貼好的經緯度；這一筆附近沒有路就回傳 nil。
+    func snapStroke(_ stroke: [CLLocationCoordinate2D], simplifyTolerance: Double = 20) -> [CLLocationCoordinate2D]? {
+        guard stroke.count > 1, graph.nodeCount > 0 else { return nil }
+        let pts = Geometry.simplify(stroke.map { graph.projection.xy($0) }, tolerance: simplifyTolerance)
+        guard let p = routeStroke(pts, spurTolerance: 60), p.count > 1 else { return nil }
+        return p.map { graph.coordinate(of: $0) }
     }
 
     // MARK: - 找路

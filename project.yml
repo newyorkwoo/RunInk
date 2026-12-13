@@ -1,9 +1,9 @@
 # 用 XcodeGen 產生 Xcode 專案：brew install xcodegen && xcodegen generate
 name: RunInk
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.newyorkwoo
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "18.0"
   developmentLanguage: zh-Hant
 settings:
   base:
@@ -17,7 +17,7 @@ targets:
     sources: [RunInk]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.runink   # 改成你自己的 Bundle ID
+        PRODUCT_BUNDLE_IDENTIFIER: com.newyorkwoo.runink
         TARGETED_DEVICE_FAMILY: "1"
         # DEVELOPMENT_TEAM: XXXXXXXXXX                          # 填入你的 Apple 開發者 Team ID
     info:
