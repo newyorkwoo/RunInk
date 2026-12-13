@@ -24,107 +24,6 @@ final class PlannerTests: XCTestCase {
         return RoadGraph(projection: proj, nodes: nodes, ways: ways, bounds: (23.8, 121.4, 23.9, 121.6))
     }
 
-    func testPlan307OnGrid() throws {
-        let planner = ShapePlanner(graph: makeGrid())
-        var options = PlannerOptions()
-        options.size = .medium
-        let routes = try planner.planText("307", regionCenter: center, regionHalfSize: XY(700, 700),
-                                          options: options) { _ in }
-        XCTAssertFalse(routes.isEmpty)
-        let best = try XCTUnwrap(routes.first)
-        XCTAssertEqual(best.strokes.map(\.label), ["3", "0", "7"])
-        XCTAssertEqual(best.transits.count, 2)
-        XCTAssertLessThan(best.worstMeanDeviation, 30, "字形應該貼得很好")
-        XCTAssertGreaterThan(best.drawingLength, 2_000)
-        XCTAssertFalse(best.strokes[0].steps.isEmpty)
-    }
-
-    func testRotatedGridIsFollowed() throws {
-        // 道路斜 33 度（像花東縱谷），允許旋轉時應該找得到貼合的角度
-        let planner = ShapePlanner(graph: makeGrid(rotationDeg: 33))
-        var options = PlannerOptions()
-        options.allowRotation = true
-        let routes = try planner.planText("70", regionCenter: center, regionHalfSize: XY(600, 600),
-                                          options: options) { _ in }
-        let best = try XCTUnwrap(routes.first)
-        XCTAssertLessThan(best.worstMeanDeviation, 35)
-    }
-
-    func testTextFollowsMapHeading() throws {
-        // 地圖轉到上方朝東（heading 90°）：字的上方朝東，所以從左到右讀 = 從北往南排
-        let planner = ShapePlanner(graph: makeGrid())
-        var options = PlannerOptions()
-        options.heading = 90
-        options.allowRotation = false
-        let routes = try planner.planText("307", regionCenter: center, regionHalfSize: XY(700, 700),
-                                          options: options) { _ in }
-        let best = try XCTUnwrap(routes.first)
-        XCTAssertEqual(try XCTUnwrap(best.rotationDegrees), 90, accuracy: 3)
-        XCTAssertLessThan(best.worstMeanDeviation, 30)
-        let proj = LocalProjection(center: center)
-        func centroidY(_ s: RoutedStroke) -> Double { s.coordinates.map { proj.xy($0).y }.reduce(0, +) / Double(s.coordinates.count) }
-        XCTAssertGreaterThan(centroidY(best.strokes[0]), centroidY(best.strokes[2]) + 300, "「3」應該在「7」的北邊")
-    }
-
-    func testRotationSearchIsCenteredOnMapHeading() throws {
-        // 道路斜 33°（逆時針）：字的上方朝方位 57° 時剛好對齊。
-        // 地圖轉到 50°，在 5°–95° 之間搜尋，應該找到 57° 左右
-        let planner = ShapePlanner(graph: makeGrid(rotationDeg: 33))
-        var options = PlannerOptions()
-        options.heading = 50
-        let routes = try planner.planText("70", regionCenter: center, regionHalfSize: XY(600, 600),
-                                          options: options) { _ in }
-        let best = try XCTUnwrap(routes.first)
-        XCTAssertEqual(try XCTUnwrap(best.rotationDegrees), 57, accuracy: 4)
-        XCTAssertLessThan(best.worstMeanDeviation, 35)
-    }
-
-    func testTextStaysInsideSelectedView() throws {
-        // 選定的畫面：中心偏東北、寬 1600 m × 高 1000 m、上方朝方位 30°
-        let planner = ShapePlanner(graph: makeGrid())
-        let proj = LocalProjection(center: center)
-        let viewCenter = proj.coordinate(XY(250, 150))
-        var options = PlannerOptions()
-        options.heading = 30
-        options.size = .small
-        let half = XY(800, 500)
-        let routes = try planner.planText("307", regionCenter: viewCenter, regionHalfSize: half,
-                                          options: options) { _ in }
-        XCTAssertFalse(routes.isEmpty)
-        let c = proj.xy(viewCenter)
-        for route in routes {
-            for stroke in route.strokes {
-                for coord in stroke.coordinates {
-                    // 轉到畫面座標；路線貼著道路走，容許超出字形範圍一點點
-                    let q = Geometry.rotate(proj.xy(coord) - c, by: 30 * .pi / 180)
-                    XCTAssertLessThan(abs(q.x), half.x + 60, "\(stroke.label) 跑出畫面左右")
-                    XCTAssertLessThan(abs(q.y), half.y + 60, "\(stroke.label) 跑出畫面上下")
-                }
-            }
-        }
-    }
-
-    func testViewTooSmallForReadableLetters() {
-        // 400 m 寬的畫面：「307」最多只有 160 m 高，太小，跑不出字形
-        let planner = ShapePlanner(graph: makeGrid())
-        XCTAssertThrowsError(try planner.planText("307", regionCenter: center, regionHalfSize: XY(200, 200),
-                                                  options: PlannerOptions()) { _ in }) { error in
-            XCTAssertEqual(error as? PlannerError, .viewTooSmall)
-        }
-    }
-
-    func testLettersFillTheSelectedView() throws {
-        // 畫面 2000 m 寬：「307」（寬是高的 2.5 倍）最大 800 m 高；選「大」應該接近填滿
-        let planner = ShapePlanner(graph: makeGrid())
-        var options = PlannerOptions()
-        options.size = .large
-        let routes = try planner.planText("307", regionCenter: center, regionHalfSize: XY(1_000, 1_000),
-                                          options: options) { _ in }
-        let height = try XCTUnwrap(routes.first?.letterHeight)
-        XCTAssertGreaterThan(height, 600)
-        XCTAssertLessThanOrEqual(height, 810)
-    }
-
     func testFreehandSquareSnapsToRoads() throws {
         let planner = ShapePlanner(graph: makeGrid())
         let proj = LocalProjection(center: center)
@@ -188,7 +87,7 @@ final class PlannerTests: XCTestCase {
     }
 
     func testOverlappingTransitNeedsNoPause() throws {
-        // 「3」右邊那一豎和「0」的左邊共用道路時，移動段應該被標成不用暫停
+        // 第 2 筆的起點就在第 1 筆上：移動段跑在已畫的線上，應該被標成不用暫停
         let planner = ShapePlanner(graph: makeGrid())
         let proj = LocalProjection(center: center)
         let a = [XY(0, 0), XY(0, 400)].map { proj.coordinate($0) }
@@ -196,12 +95,6 @@ final class PlannerTests: XCTestCase {
         let route = try planner.snapFreehand([a, b])
         XCTAssertEqual(route.transits.count, 1)
         XCTAssertTrue(route.transits[0].overlapsDrawing)
-    }
-
-    func testUnsupportedCharacterThrows() {
-        let planner = ShapePlanner(graph: makeGrid(n: 5))
-        XCTAssertThrowsError(try planner.planText("中", regionCenter: center, regionHalfSize: XY(100, 100),
-                                                  options: PlannerOptions()) { _ in })
     }
 
     func testRoadFilterExcludesPrivateRoads() {
@@ -215,19 +108,6 @@ final class PlannerTests: XCTestCase {
         XCTAssertEqual(RoadFilter.penalty(for: ["highway": "trunk"]), 3.0)
         XCTAssertNil(RoadFilter.penalty(for: ["highway": "trunk", "motorroad": "yes"]), "快速公路不能跑")
         XCTAssertNil(RoadFilter.penalty(for: ["highway": "primary", "foot": "use_sidepath"]))
-    }
-
-    func testFontCoverage() {
-        for ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
-            let g = StrokeFont.glyph(for: ch)
-            XCTAssertNotNil(g, "缺少字形 \(ch)")
-            guard let g else { continue }
-            XCTAssertFalse(g.strokes.isEmpty)
-            for p in g.strokes.flatMap({ $0 }) {
-                XCTAssert(p.x >= -0.01 && p.x <= g.width + 0.01 && p.y >= -0.01 && p.y <= 1.01, "\(ch) 超出字框")
-            }
-        }
-        XCTAssertNotNil(StrokeFont.glyph(for: "a"), "小寫應自動轉大寫")
     }
 
     func testGPXExport() throws {

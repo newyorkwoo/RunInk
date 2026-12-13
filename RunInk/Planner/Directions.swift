@@ -30,6 +30,7 @@ enum Directions {
             }
         }
         var out: [RouteStep] = []
+        var start = 0.0
         for (i, s) in segs.enumerated() {
             let action: String
             if i == 0 {
@@ -40,8 +41,12 @@ enum Directions {
                 else if abs(t) > 150 { action = "迴轉折返" }
                 else { action = t > 0 ? "右轉" : "左轉" }
             }
-            out.append(RouteStep(instruction: "\(action)，沿\(s.name)跑 \(Int(s.length.rounded())) m（往\(compass(s.startBearing))）",
-                                 distance: s.length))
+            let meters = Int(s.length.rounded())
+            out.append(RouteStep(instruction: "\(action)，沿\(s.name)跑 \(meters) m（往\(compass(s.startBearing))）",
+                                 distance: s.length,
+                                 start: start,
+                                 speech: "\(action)，沿\(s.name)跑 \(meters) 公尺"))
+            start += s.length
         }
         return out
     }

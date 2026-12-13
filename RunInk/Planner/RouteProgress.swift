@@ -1,7 +1,7 @@
 import Foundation
 import CoreLocation
 
-/// 依跑步順序把整條路線（畫字的筆畫和中間的移動段）接成一條，
+/// 依跑步順序把整條路線（手繪的筆畫和中間的移動段）接成一條，
 /// 用來在地圖上「播放」：跑到某個距離時，哪些路段已經跑過、人在哪裡。
 struct RouteProgress {
     struct LegPath {

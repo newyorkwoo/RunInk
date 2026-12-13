@@ -27,7 +27,7 @@ targets:
         CFBundleDevelopmentRegion: zh-Hant
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        UIBackgroundModes: [location]
+        UIBackgroundModes: [location, audio]
         NSLocationWhenInUseUsageDescription: 用來在地圖上顯示你的位置，並記錄跑步軌跡。
         NSLocationAlwaysAndWhenInUseUsageDescription: 螢幕關閉時也要繼續記錄跑步軌跡，才能完整畫出圖形。
   RunInkTests:

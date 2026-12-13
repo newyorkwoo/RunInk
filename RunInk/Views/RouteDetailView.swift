@@ -9,10 +9,6 @@ struct RouteDetailView: View {
             List {
                 Section {
                     RouteSummary(route: route)
-                    if let up = route.rotationDegrees, min(up, 360 - up) >= 5 {
-                        Text("字的上方朝向\(compassName(up))（方位 \(Int(up.rounded()) % 360)°）。看跑完的軌跡時，把地圖轉到上方朝\(compassName(up))就能正著看。")
-                            .font(.caption)
-                    }
                     Text("出發前請用衛星地圖或實地確認：遇到柵欄、「私人土地」告示就不要進入。地圖資料不一定標記了所有私人道路。")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -52,9 +48,3 @@ struct RouteDetailView: View {
     }
 }
 
-/// 方位角（度）→「東北方」這類說法
-private func compassName(_ degrees: Double) -> String {
-    let names = ["北方", "東北方", "東方", "東南方", "南方", "西南方", "西方", "西北方"]
-    let d = ShapePlanner.normalizedDegrees(degrees)
-    return names[Int(((d + 22.5) / 45).rounded(.down)) % 8]
-}

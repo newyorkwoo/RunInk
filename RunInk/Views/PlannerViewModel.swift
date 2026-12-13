@@ -2,17 +2,10 @@ import Foundation
 import MapKit
 import Observation
 import SwiftUI
-import simd
 
 @MainActor
 @Observable
 final class PlannerViewModel {
-    enum Mode: String, CaseIterable, Identifiable {
-        case text, draw
-        var id: String { rawValue }
-        var label: String { self == .text ? "文字" : "手繪圖形" }
-    }
-
     enum Phase: Equatable {
         case idle
         case loadingRoads
@@ -20,26 +13,17 @@ final class PlannerViewModel {
         case failed(String)
     }
 
-    var mode: Mode = .text
-    var text = "307"
-    var size: ShapeSize = .medium
-    var allowRotation = true
     var satellite = false
 
     var camera: MapCameraPosition = .userLocation(fallback: .automatic)
-    /// 地圖畫面上方朝向的方位（度，0 = 北、90 = 東）
-    var mapHeading = 0.0
     /// 地圖「看得到的部分」在螢幕上的位置（點，整個螢幕的座標）：已經扣掉標題列和下方面板
     var mapFrame = CGRect.zero
-    /// 候選方案面板的高度（點）。規劃完才會出現，所以規劃前就要先把它的位置留出來。
-    var candidatePanelHeight: CGFloat = 170
     /// 把螢幕上的一點（整個螢幕的座標，和 mapFrame 一樣）換成經緯度，由畫面提供（MapProxy）
     @ObservationIgnored var coordinateAt: ((CGPoint) -> CLLocationCoordinate2D?)?
     /// 候選方案面板和下面控制面板之間的間距（點）
     static let candidatePanelGap: CGFloat = 10
 
-    func mapCameraChanged(_ context: MapCameraUpdateContext) {
-        mapHeading = context.camera.heading
+    func mapCameraChanged() {
         // 畫圖時用兩根手指把地圖移到別處：那裡的道路資料也要先下載，才能即時貼合
         if isDrawing { ensureRoadsForDrawing() }
     }
@@ -95,48 +79,6 @@ final class PlannerViewModel {
         case .loadingRoads, .planning: return true
         default: return false
         }
-    }
-
-    // MARK: 文字
-
-    func planText() {
-        guard let area = selectedArea() else { phase = .failed("請先移動地圖到要跑的區域。"); return }
-        guard max(area.halfSize.x, area.halfSize.y) * 2 <= Self.maxRegionSize else {
-            phase = .failed("區域太大了，請把地圖放大到約 \(Int(Self.maxRegionSize / 1000)) 公里範圍內。")
-            return
-        }
-        let text = self.text
-        var options = PlannerOptions()
-        options.size = size
-        options.allowRotation = allowRotation
-        // 字的上方朝畫面上方：地圖轉了幾度，字就跟著轉
-        options.heading = mapHeading
-        run(box: area.box) { planner, progress in
-            try planner.planText(text, regionCenter: area.center, regionHalfSize: area.halfSize,
-                                 options: options, progress: progress)
-        }
-    }
-
-    /// 使用者選定的畫面中「看得到」的部分：扣掉候選方案面板和一點邊距。
-    /// 直接問地圖四個角落的經緯度，地圖旋轉、面板高度都不用自己換算。
-    /// 回傳中心、半寬與半高（公尺，沿著畫面方向），以及要下載道路資料的範圍。
-    private func selectedArea() -> (center: CLLocationCoordinate2D, halfSize: XY, box: OverpassClient.BoundingBox)? {
-        guard let coordinateAt, mapFrame.width > 0, mapFrame.height > 0 else { return nil }
-        let margin: CGFloat = 16
-        // 候選方案面板浮在地圖下緣（規劃完才出現）：一律留出它的位置
-        let reserved = candidatePanelHeight + Self.candidatePanelGap
-        let left = mapFrame.minX + margin, right = mapFrame.maxX - margin
-        let top = mapFrame.minY + margin, bottom = mapFrame.maxY - margin - reserved
-        guard right > left, bottom > top,
-              let tl = coordinateAt(CGPoint(x: left, y: top)), let tr = coordinateAt(CGPoint(x: right, y: top)),
-              let bl = coordinateAt(CGPoint(x: left, y: bottom)), let br = coordinateAt(CGPoint(x: right, y: bottom)),
-              let box = OverpassClient.BoundingBox.around([tl, tr, bl, br])
-        else { return nil }
-        let proj = LocalProjection(center: box.center)
-        let (ptl, ptr, pbl, pbr) = (proj.xy(tl), proj.xy(tr), proj.xy(bl), proj.xy(br))
-        let center = proj.coordinate((ptl + ptr + pbl + pbr) / 4)
-        let halfSize = XY(simd_distance(ptl, ptr), simd_distance(ptl, pbl)) / 2
-        return (center, halfSize, box)
     }
 
     // MARK: 手繪
@@ -382,7 +324,7 @@ final class PlannerViewModel {
             return p
         }
         if id == runID { phase = .loadingRoads }
-        // 多抓一圈，讓字靠邊時也有路可貼
+        // 多抓一圈，讓圖形靠邊時也有路可貼
         let g = try await client.fetchRoads(in: box.expanded(byMeters: 500))
         guard g.nodeCount > 0 else { throw PlannerError.noRoads }
         let p = await Task.detached { ShapePlanner(graph: g) }.value
